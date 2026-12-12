@@ -30,102 +30,27 @@ from credits import (
     refund_chat_credit,
     set_user_plan,
 )
-from database import Conversation, Message, UsageLog, User, get_db, init_db
+from catalog import (
+    APINEX_API_KEYS,
+    APINEX_BASE_URL,
+    DEFAULT_MODEL_ID,
+    MODEL_CATALOG,
+    get_model_flags,
+)
+from database import (
+    Conversation,
+    Message,
+    UsageLog,
+    User,
+    db_snapshot,
+    get_db,
+    init_db,
+    warm_db,
+)
 
 # =====================================================================
 # Cấu hình từ biến môi trường (KHÔNG hardcode key)
 # =====================================================================
-def _parse_keys(env_name: str) -> list:
-    """Mỗi biến có thể chứa NHIỀU key cách nhau bằng dấu phẩy.
-    Khi 1 key bị giới hạn (429) hoặc lỗi xác thực, tự động thử key kế tiếp."""
-    raw = os.environ.get(env_name, "")
-    return [k.strip() for k in raw.split(",") if k.strip()]
-
-# --- API Keys ---
-APINEX_API_KEYS      = _parse_keys("APINEX_API_KEY")
-# --- Base URLs ---
-APINEX_BASE_URL    = os.environ.get("APINEX_BASE_URL",    "https://apinex.bond/v1")
-
-# =====================================================================
-# Danh sách model chat
-# Lưu ý: Apinex yêu cầu tiền tố "free/" cho các model miễn phí
-# Pool chung 1 triệu token/ngày reset 00:00 UTC (weight ×3–×5 tuỳ model)
-# =====================================================================
-MODEL_CATALOG = {
-    "Deepseek-v4-1-flash": {
-        "label": "DeepSeek V4.1 Flash",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/deepseek-v4.1-flash",   # weight ×5 — tiết kiệm nhất
-    },
-    "Gemini 4 hydrogen": {
-        "label": "Gemini 4 hydrogen",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/gemini-4-hydrogen",   # weight ×5 — tiết kiệm nhất
-    },
-        "Muse-spark-1.3": {
-        "label": "muse-spark-1.3",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/muse-spark-1.3",   # weight ×2
-    },
-    "Minimax-m3.1-flash": {
-        "label": "Minimax-m3.1-flash",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/minimax-m3.1-flash",   # weight ×2
-    },
-    "Kimi-k3": {
-        "label": "Kimi k3",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/kimi-k3",   # weight ×
-    },
-       "qwen-3.8-max": {
-        "label": "Qwen 3.8 max",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/qwen-3.8-max",   # weight ×3 — tiết kiệm nhất
-    },
-    "Deepseek-v4-pro": {
-        "label": "DeepSeek V4 Pro",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/deepseek-v4-pro-0813",   # weight ×5
-    },
-    "Gemini-3-8-flash": {
-        "label": "Gemini 3.8 Flash",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/gemini-3.8-flash",       # weight ×5
-    },
-    "Mimo v2.6": {
-        "label": "Mimo-v2.6-pro",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/mimo-v2.6-flash",       # weight ×5
-    },
-    "glm-5.3-flash": {
-        "label": "Glm 5.3 flash",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/glm-5.3-flash",       # weight ×9
-    },
-    "gpt-6-luna": {
-        "label": "GPT 6 Luna",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/gpt-6-luna",           # weight ×3
-    },
-        "Hy4": {
-        "label": "Hy4",
-        "url": f"{APINEX_BASE_URL}/chat/completions",
-        "keys": APINEX_API_KEYS,
-        "model": "free/hy4",   # weight ×2
-    },
-}
-DEFAULT_MODEL_ID = "deepseek-v4-1-flash"
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
@@ -239,6 +164,16 @@ async def register(request: Request, db: Session = Depends(get_db)):
 
     email = body.get("email", "").strip().lower()
     password = body.get("password", "")
+    full_name = str(body.get("name", "") or "").strip()[:120]
+    age = body.get("age", None)
+    try:
+        age = int(age) if age not in (None, "", "null") else None
+    except (TypeError, ValueError):
+        age = None
+    if age is not None and (age < 1 or age > 120):
+        age = None
+    country = str(body.get("country", "") or "").strip()[:80]
+    language = str(body.get("language", "") or "").strip()[:8] or "vi"
 
     if not EMAIL_RE.match(email):
         return JSONResponse({"error": "Email không hợp lệ."}, status_code=400)
@@ -248,13 +183,27 @@ async def register(request: Request, db: Session = Depends(get_db)):
     if db.query(User).filter(User.email == email).first():
         return JSONResponse({"error": "Email này đã được đăng ký."}, status_code=409)
 
-    user = User(email=email, password_hash=hash_password(password))
+    user = User(
+        email=email,
+        password_hash=hash_password(password),
+        full_name=full_name,
+        age=age,
+        country=country,
+        language=language,
+    )
     db.add(user)
     db.commit()
     db.refresh(user)
 
     token = create_access_token(user.id)
-    return {"token": token, "email": user.email}
+    return {
+        "token": token,
+        "email": user.email,
+        "name": user.full_name,
+        "age": user.age,
+        "country": user.country,
+        "language": user.language,
+    }
 
 
 @app.post("/api/auth/login")
@@ -272,7 +221,14 @@ async def login(request: Request, db: Session = Depends(get_db)):
         return JSONResponse({"error": "Email hoặc mật khẩu không đúng."}, status_code=401)
 
     token = create_access_token(user.id)
-    return {"token": token, "email": user.email}
+    return {
+        "token": token,
+        "email": user.email,
+        "name": getattr(user, "full_name", "") or "",
+        "age": getattr(user, "age", None),
+        "country": getattr(user, "country", "") or "",
+        "language": getattr(user, "language", None) or "vi",
+    }
 
 
 @app.post("/api/auth/google")
@@ -319,6 +275,10 @@ async def me(user: User = Depends(get_current_user), db: Session = Depends(get_d
     credits = credit_status(db, user)
     return {
         "email": user.email,
+        "name": getattr(user, "full_name", "") or "",
+        "age": getattr(user, "age", None),
+        "country": getattr(user, "country", "") or "",
+        "language": getattr(user, "language", None) or "vi",
         "plan": credits["plan"],
         "is_admin": bool(getattr(user, "is_admin", False)),
         "credits": credits,
@@ -335,10 +295,13 @@ async def get_credits(user: User = Depends(get_current_user), db: Session = Depe
 # MODELS (danh sách model cho ô chọn trên giao diện)
 # =====================================================================
 @app.get("/api/models")
-async def list_models():
+async def list_models(db: Session = Depends(get_db)):
+    """Chi tra ve model dang duoc admin BAT (model bi tat khong hien cho nguoi dung)."""
+    flags = get_model_flags(db)
     return [
         {"id": model_id, "label": entry["label"], "available": bool(entry["keys"])}
         for model_id, entry in MODEL_CATALOG.items()
+        if flags.get(model_id, True)
     ]
 
 
@@ -416,6 +379,12 @@ async def update_settings(
     current = json.loads(user.settings_json or "{}")
     current.update(body)
     user.settings_json = json.dumps(current)
+    # Luu ngon ngu vao cot rieng de dung cho /api/auth/me va lan dang nhap sau
+    lang = body.get("language")
+    if lang:
+        lang = str(lang).strip()[:8]
+        if lang:
+            user.language = lang
     db.add(user)
     db.commit()
     return current
@@ -443,8 +412,19 @@ async def chat(
     if not message:
         return JSONResponse({"error": "Thiếu 'message'."}, status_code=400)
 
+    language = str(body.get("language", "") or "").strip()[:8]
+    if language and language != "auto":
+        lang_name = LANG_NAMES.get(language, language)
+        history = [{"role": "system", "content": f"Always answer in {lang_name}. If the user writes in another language, still reply in {lang_name}."}] + list(history or [])
+
     if model_id not in MODEL_CATALOG:
         return JSONResponse({"error": f"Model '{model_id}' không hợp lệ."}, status_code=400)
+
+    if not get_model_flags(db).get(model_id, True):
+        return JSONResponse(
+            {"error": "Model này đang tạm thời không khả dụng. Vui lòng chọn model khác."},
+            status_code=400,
+        )
 
     if user is not None and getattr(user, "is_blocked", False):
         return JSONResponse(
@@ -532,35 +512,53 @@ async def tts(request: Request):
 # Health check - dùng để kiểm tra database còn bền hay không
 # =====================================================================
 @app.get("/api/health")
-async def health(db: Session = Depends(get_db)):
-    """Báo trạng thái server + loại database đang dùng.
+async def health():
+    """Báo trạng thái server + loại database đang dùng + độ trễ DB đo thật.
 
     - "postgresql" = database bền, dữ liệu giữ qua mọi lần deploy  -> OK
     - "sqlite"     = database tạm trên Render, MẤT SẠCH mỗi lần deploy -> cần sửa
+
+    Luôn trả HTTP 200 (kể cả khi DB lỗi) để cron keep-alive vẫn ping được
+    và để nhìn thấy nguyên nhân trong body thay vì chỉ thấy "500".
     """
-    try:
-        dialect = db.get_bind().dialect.name
-        users = db.query(func.count(User.id)).scalar() or 0
-        msg_count = db.query(func.count(Message.id)).scalar() or 0
-    except Exception as e:
-        return JSONResponse(
-            {"status": "error", "detail": str(e)},
-            status_code=500,
-        )
+    snap = db_snapshot()
+    dialect = snap.get("dialect") or "unknown"
     persistent = dialect == "postgresql"
-    return {
-        "status": "ok",
-        "db": dialect,
-        "persistent": persistent,
-        "users": users,
-        "messages": msg_count,
-        "admin_emails_configured": bool(ADMIN_EMAILS),
-        "warning": None if persistent else (
+    db_ok = snap.get("error") is None
+    warning = None
+    if not db_ok:
+        warning = (
+            "Không kết nối được database: " + str(snap["error"])[:300]
+            + " | pool_pre_ping sẽ tự mở lại connection ở request kế tiếp."
+        )
+    elif not persistent:
+        warning = (
             "Database đang dùng SQLite tạm trên Render - mọi lần deploy sẽ XOÁ SẠCH "
             "tài khoản và lịch sử chat. Hãy đặt biến môi trường DATABASE_URL trỏ tới "
             "Postgres (Neon/Supabase) rồi deploy lại."
-        ),
+        )
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "db": dialect,
+        "persistent": persistent,
+        "users": snap.get("users", 0),
+        "messages": snap.get("messages", 0),
+        "db_ms": snap.get("ms", 0),
+        "pool": snap.get("pool", {}),
+        "admin_emails_configured": bool(ADMIN_EMAILS),
+        "warning": warning,
     }
+
+
+@app.get("/api/warmup")
+async def warmup():
+    """Mở sẵn connection DB + làm mới cache cờ bật/tắt model.
+
+    Dùng cho cron-job.org ping mỗi 10 phút để Render không ngủ và Neon
+    không phải bắt TLS lại từ đầu -> người dùng không thấy lag.
+    """
+    result = warm_db()
+    return {"status": "ok" if result["ok"] else "degraded", "warmup": result}
 
 
 # =====================================================================
@@ -569,3 +567,210 @@ async def health(db: Session = Depends(get_db)):
 @app.get("/")
 async def root():
     return {"status": "ok", "service": "INTELIGENT Backend is ok now"}
+
+
+# =====================================================================
+# QUÊN MẬT KHẨU — xác minh bằng tên + câu hỏi liên quan tới lịch sử chat
+# =====================================================================
+import unicodedata
+
+_FORGOT_TRIES = {}   # email -> (so lan sai, thoi diem het han)
+
+
+def _norm(s):
+    """Chuan hoa chuoi de so sanh: bo dau, bo ky tu thua, viet thuong."""
+    s = unicodedata.normalize("NFKD", str(s or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = re.sub(r"[^a-z0-9 ]+", " ", s.lower())
+    return " ".join(s.split())
+
+
+def _word_overlap(answer, expected, min_ratio=0.6):
+    """Kiem tra tra loi co chua it nhat min_ratio tu khoa cua hieu chuong."""
+    a = set(_norm(answer).split())
+    e = [w for w in _norm(expected).split() if len(w) > 2]
+    if not e:
+        return False
+    hit = sum(1 for w in e if w in a)
+    return hit >= max(1, int(len(e) * min_ratio))
+
+
+def _forgot_questions(db, user):
+    """Sinh 3-4 cau hoi xac minh tu thong tin + lich su chat cua user."""
+    questions = []
+
+    if user.full_name:
+        questions.append({
+            "id": "name",
+            "q": "What is the full name you registered with?",
+            "q_vi": "Họ tên bạn đã đăng ký là gì?",
+        })
+
+    # Tieu de cuoc tro chuyen moi nhat
+    conv = (
+        db.query(Conversation)
+        .filter(Conversation.user_id == user.id)
+        .order_by(Conversation.updated_at.desc())
+        .first()
+    )
+    if conv and conv.title:
+        questions.append({
+            "id": "last_title",
+            "q": "What is the title of your most recent conversation?",
+            "q_vi": "Tiêu đề cuộc trò chuyện gần nhất của bạn là gì?",
+        })
+
+    # Tin nhan dau tien ban da gui
+    first_msg = (
+        db.query(Message)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .filter(Conversation.user_id == user.id, Message.role == "user")
+        .order_by(Message.id.asc())
+        .first()
+    )
+    if first_msg and first_msg.content:
+        questions.append({
+            "id": "first_msg",
+            "q": "What was the first thing you asked INTELIGENT?",
+            "q_vi": "Câu đầu tiên bạn hỏi INTELIGENT là gì?",
+        })
+
+    if user.age:
+        questions.append({
+            "id": "age",
+            "q": "How old are you?",
+            "q_vi": "Bạn bao nhiêu tuổi?",
+        })
+
+    if user.country:
+        questions.append({
+            "id": "country",
+            "q": "Which country did you select when signing up?",
+            "q_vi": "Bạn đã chọn quốc gia nào khi đăng ký?",
+        })
+
+    if len(questions) < 2:
+        questions.append({
+            "id": "email",
+            "q": "What is the email address you signed up with?",
+            "q_vi": "Email bạn đã đăng ký là gì?",
+        })
+
+    return questions[:4]
+
+
+@app.post("/api/auth/forgot/start")
+async def forgot_start(request: Request, db: Session = Depends(get_db)):
+    """Bắt đầu quên mật khẩu: trả về các câu hỏi xác minh (không trả đáp án)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Body request không hợp lệ."}, status_code=400)
+
+    email = str(body.get("email", "") or "").strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        return JSONResponse({"error": "Không tìm thấy tài khoản với email này."}, status_code=404)
+
+    tries, until = _FORGOT_TRIES.get(email, (0, 0))
+    import time as _time
+    if tries >= 6 and _time.time() < until:
+        return JSONResponse({"error": "Bạn đã thử quá nhiều lần. Vui lòng thử lại sau 15 phút."}, status_code=429)
+
+    questions = _forgot_questions(db, user)
+    return {
+        "ok": True,
+        "email": user.email,
+        "questions": questions,
+        "has_password": bool(user.password_hash),
+    }
+
+
+@app.post("/api/auth/forgot/reset")
+async def forgot_reset(request: Request, db: Session = Depends(get_db)):
+    """Kiểm tra đáp án + đặt mật khẩu mới."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Body request không hợp lệ."}, status_code=400)
+
+    email = str(body.get("email", "") or "").strip().lower()
+    new_password = str(body.get("new_password", "") or "")
+    answers = body.get("answers") or {}
+
+    if len(new_password) < 6:
+        return JSONResponse({"error": "Mật khẩu mới phải có ít nhất 6 ký tự."}, status_code=400)
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        return JSONResponse({"error": "Không tìm thấy tài khoản với email này."}, status_code=404)
+
+    import time as _time
+    tries, until = _FORGOT_TRIES.get(email, (0, 0))
+    if tries >= 6 and _time.time() < until:
+        return JSONResponse({"error": "Bạn đã thử quá nhiều lần. Vui lòng thử lại sau 15 phút."}, status_code=429)
+
+    questions = _forgot_questions(db, user)
+    expected = {}
+    for q in questions:
+        if q["id"] == "name":
+            expected["name"] = user.full_name
+        elif q["id"] == "last_title":
+            conv = (
+                db.query(Conversation)
+                .filter(Conversation.user_id == user.id)
+                .order_by(Conversation.updated_at.desc())
+                .first()
+            )
+            expected["last_title"] = conv.title if conv else ""
+        elif q["id"] == "first_msg":
+            m = (
+                db.query(Message)
+                .join(Conversation, Message.conversation_id == Conversation.id)
+                .filter(Conversation.user_id == user.id, Message.role == "user")
+                .order_by(Message.id.asc())
+                .first()
+            )
+            expected["first_msg"] = (m.content or "")[:120] if m else ""
+        elif q["id"] == "age":
+            expected["age"] = str(user.age or "")
+        elif q["id"] == "country":
+            expected["country"] = user.country or ""
+        elif q["id"] == "email":
+            expected["email"] = user.email or ""
+
+    ok = True
+    for qid, exp in expected.items():
+        if not exp:
+            continue
+        ans = str(answers.get(qid, "") or "").strip()
+        if qid == "age":
+            good = _norm(ans) == _norm(exp)
+        elif qid in ("name", "email"):
+            good = _norm(ans) == _norm(exp) or _norm(exp) in _norm(ans)
+        else:
+            good = _word_overlap(ans, exp, 0.6)
+        if not good:
+            ok = False
+            break
+
+    if not ok:
+        tries = tries + 1
+        _FORGOT_TRIES[email] = (tries, _time.time() + 900)
+        return JSONResponse(
+            {"error": "Câu trả lời chưa đúng. Kiểm tra lại và thử lại."},
+            status_code=400,
+        )
+
+    user.password_hash = hash_password(new_password)
+    db.commit()
+    _FORGOT_TRIES.pop(email, None)
+
+    token = create_access_token(user.id)
+    return {
+        "ok": True,
+        "token": token,
+        "email": user.email,
+        "name": getattr(user, "full_name", "") or "",
+        "language": getattr(user, "language", None) or "vi",
+    }
