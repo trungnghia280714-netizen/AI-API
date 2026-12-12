@@ -1,6 +1,9 @@
 import json
 import os
 import re
+import threading
+import time
+import urllib.request
 from datetime import date
 
 import requests
@@ -10,6 +13,7 @@ from fastapi.responses import JSONResponse, Response as FastAPIResponse
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from sqlalchemy import func
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
 from auth import (
@@ -43,6 +47,7 @@ from database import (
     UsageLog,
     User,
     db_snapshot,
+    engine,
     get_db,
     init_db,
     warm_db,
@@ -70,9 +75,80 @@ app.add_middleware(
 app.include_router(admin_router)
 
 
+# =====================================================================
+# LOI KHONG MONG DOI — tra JSON + header CORS cho MOI loi
+# =====================================================================
+# Ly do: khi endpoint nem loi (vd Neon cat SSL connection giua chung), FastAPI
+# tra 500 KHONG co header CORS -> trinh duyet bao "Failed to fetch" nguoi dung
+# khong thay thong bao loi that. Bay gio moi loi deu co JSON + CORS.
+@app.exception_handler(Exception)
+async def handle_unexpected(request: Request, exc: Exception):
+    origin = request.headers.get("origin")
+    headers = {"Cache-Control": "no-store"}
+    if origin:
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Allow-Credentials"] = "true"
+        headers["Vary"] = "Origin"
+    db_error = isinstance(exc, (OperationalError, DBAPIError))
+    detail = (
+        "Lỗi cơ sở dữ liệu tạm thời, hãy thử lại sau vài giây."
+        if db_error
+        else "Lỗi máy chủ tạm thời, hãy thử lại sau vài giây."
+    )
+    return JSONResponse({"error": detail, "retryable": True}, status_code=503, headers=headers)
+
+
+@app.middleware("http")
+async def retry_db_once(request: Request, call_next):
+    """Neon hay cat connection SSL giua chung -> thu lai 1 lan voi connection moi.
+
+    KHONG thu lai khi da goi model (tranh goi AI 2 lan / tru 2 luot).
+    """
+    try:
+        return await call_next(request)
+    except (OperationalError, DBAPIError):
+        if getattr(request.state, "provider_called", False):
+            raise
+        try:
+            engine.dispose()  # xoa het connection cu trong pool, mo connection moi
+        except Exception:
+            pass
+        return await call_next(request)
+
+
+# =====================================================================
+# KEEP-ALIVE — giu cho API khong bao gio "bi chet im lang"
+# =====================================================================
+# Render Free: instance bi NGU sau ~15 phut khong co request nao vao ->
+#   request dau tien cua nguoi dung bi tre 30-60 giay hoac fail
+#   (bot Zalo / Web app bao "Failed to fetch").
+# Neon (goi free): TAT compute sau ~5 phut idle -> query dau tien cham 1-2 giay.
+# Thread nay moi ~4 phut: (1) mo san connection Neon, (2) tu ping chinh minh
+# qua HTTP de Render thay co traffic nen khong ngu.
+KEEP_ALIVE_SECONDS = int(os.environ.get("KEEP_ALIVE_SECONDS", "240"))
+PUBLIC_API_URL = os.environ.get(
+    "PUBLIC_API_URL", "https://ai-api-1-8ca5.onrender.com"
+).strip().rstrip("/")
+_STARTED_AT = time.time()
+
+
+def _keep_alive_loop():
+    while True:
+        time.sleep(KEEP_ALIVE_SECONDS)
+        try:
+            warm_db()  # giu connection pool + Neon compute "nong"
+        except Exception:
+            pass
+        try:
+            urllib.request.urlopen(PUBLIC_API_URL + "/api/warmup", timeout=15).read()
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 def on_startup():
     init_db()
+    threading.Thread(target=_keep_alive_loop, daemon=True).start()
 
 
 # =====================================================================
@@ -97,13 +173,19 @@ def call_chat_model(model_id: str, messages: list, temperature: float = 0.7, max
         body.update(entry["extra_body"])
 
     last_error = None
+    # Tong thoi gian toi da cho provider (ke ca khi thu nhieu key) -
+    # de API luon tra loi trong khoang 60s, khong treo request cua nguoi dung
+    deadline = time.perf_counter() + 60
     for key in entry["keys"]:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 3:
+            break
         try:
             resp = requests.post(
                 entry["url"],
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                 json=body,
-                timeout=120,
+                timeout=max(5, min(45, int(remaining))),
             )
             resp.raise_for_status()
             data = resp.json()
@@ -120,6 +202,10 @@ def call_chat_model(model_id: str, messages: list, temperature: float = 0.7, max
             if e.response is not None and e.response.status_code in (401, 429):
                 continue  # key này hết hạn mức hoặc sai -> thử key kế tiếp
             raise
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            # Provider treo / mat ket noi -> thu key ke tiep thay vi treo ca yeu
+            last_error = e
+            continue
     raise last_error
 
 
@@ -441,10 +527,15 @@ async def chat(
 
     try:
         reply = call_chat_model(model_id, messages)
+        request.state.provider_called = True   # da goi model -> khong thu lai chat
         result = {"reply": reply}
         if user:
-            result["conversation_id"] = save_turn(db, user, conversation_id, "chat", message, reply)
-            result["credits"] = credit_status(db, user)
+            try:
+                result["conversation_id"] = save_turn(db, user, conversation_id, "chat", message, reply)
+                result["credits"] = credit_status(db, user)
+            except (OperationalError, DBAPIError):
+                # DB loi luc luu lich su -> VAN tra loi cho nguoi dung, chi khong luu
+                db.rollback()
         return result
     except ValueError as e:
         refund_chat_credit(db, credit_log)
@@ -545,6 +636,8 @@ async def health():
         "messages": snap.get("messages", 0),
         "db_ms": snap.get("ms", 0),
         "pool": snap.get("pool", {}),
+        "uptime_seconds": int(time.time() - _STARTED_AT),
+        "keep_alive_seconds": KEEP_ALIVE_SECONDS,
         "admin_emails_configured": bool(ADMIN_EMAILS),
         "warning": warning,
     }
