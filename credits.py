@@ -70,15 +70,16 @@ def _today_log(db: Session, user):
     )
 
 
-def credit_status(db: Session, user) -> dict:
+def credit_status(db: Session, user, used_chats=None) -> dict:
     """Trạng thái credit hôm nay của user.
 
     Hạn mức = (hạn mức riêng của admin nếu có) hoặc (credit gói + credit admin cộng thêm).
     """
     plan = get_user_plan(user)
     cfg = PLAN_CREDITS[plan]
-    log = _today_log(db, user)
-    used_chats = log.count if log else 0
+    if used_chats is None:
+        log = _today_log(db, user)
+        used_chats = log.count if log else 0
 
     base_total = cfg["total"]
     extra = float(getattr(user, "extra_credits", 0) or 0)
@@ -117,14 +118,14 @@ def consume_chat_credit(db: Session, user):
         return None, None
     if is_blocked(user):
         return ("Tài khoản của bạn đang bị khoá. Liên hệ quản trị viên nếu cần hỗ trợ.", None)
-    st = credit_status(db, user)
+    log = _today_log(db, user)
+    st = credit_status(db, user, used_chats=(log.count if log else 0))
     if st["remaining"] < st["cost"]:
         return (
             f"Bạn đã dùng hết {_fmt(st['total'])} credit hôm nay (mỗi lượt chat tốn {_fmt(st['cost'])} credit). "
             f"Credit làm mới lúc 00:00 UTC, hoặc đổi sang gói khác trong Cài đặt.",
             None,
         )
-    log = _today_log(db, user)
     if log:
         log.count += 1
     else:
