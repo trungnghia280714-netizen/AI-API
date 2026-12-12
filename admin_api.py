@@ -3,10 +3,11 @@ import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from auth import get_admin_user
+from catalog import MODEL_CATALOG, get_model_flags, set_model_flag
 from credits import (
     PLAN_CREDITS,
     credit_status,
@@ -24,19 +25,56 @@ def _day_start():
     return datetime.datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def _user_row(db: Session, u: User) -> dict:
-    st = credit_status(db, u)
-    conv_count = db.query(func.count(Conversation.id)).filter(Conversation.user_id == u.id).scalar() or 0
-    msg_count = db.query(func.count(Message.id)).join(
-        Conversation, Message.conversation_id == Conversation.id
-    ).filter(Conversation.user_id == u.id).scalar() or 0
-    chats_today = (
-        db.query(func.coalesce(func.sum(UsageLog.count), 0))
-        .filter(UsageLog.user_id == u.id, UsageLog.feature == UTC_TODAY,
-                UsageLog.usage_date == datetime.date.today().isoformat())
-        .scalar()
-        or 0
+def _bulk_counts(db: Session, users):
+    """Dem conversation / message / luot-chat-hom-nay cho NHIEU user bang 3 query thay vi 3N.
+
+    Neon: moi query la 1 lan round-trip mang (~30-50ms). Truoc day 50 user = 202 query
+    (7-10 giay), gio con 5 query (<1 giay).
+    """
+    ids = [u.id for u in users]
+    if not ids:
+        return {}, {}, {}
+    conv_counts = dict(
+        db.query(Conversation.user_id, func.count(Conversation.id))
+        .filter(Conversation.user_id.in_(ids))
+        .group_by(Conversation.user_id)
+        .all()
     )
+    msg_counts = dict(
+        db.query(Conversation.user_id, func.count(Message.id))
+        .join(Message, Message.conversation_id == Conversation.id)
+        .filter(Conversation.user_id.in_(ids))
+        .group_by(Conversation.user_id)
+        .all()
+    )
+    chat_counts = dict(
+        db.query(UsageLog.user_id, func.coalesce(func.sum(UsageLog.count), 0))
+        .filter(UsageLog.user_id.in_(ids), UsageLog.feature == UTC_TODAY,
+                UsageLog.usage_date == datetime.date.today().isoformat())
+        .group_by(UsageLog.user_id)
+        .all()
+    )
+    return conv_counts, msg_counts, chat_counts
+
+
+def _user_row(db: Session, u: User, bulk=None) -> dict:
+    """bulk = (conv_count, msg_count, chats_today, used_chats) neu da tinh san."""
+    if bulk:
+        conv_count, msg_count, chats_today, used_chats = bulk
+        st = credit_status(db, u, used_chats=used_chats)
+    else:
+        st = credit_status(db, u)
+        conv_count = db.query(func.count(Conversation.id)).filter(Conversation.user_id == u.id).scalar() or 0
+        msg_count = db.query(func.count(Message.id)).join(
+            Conversation, Message.conversation_id == Conversation.id
+        ).filter(Conversation.user_id == u.id).scalar() or 0
+        chats_today = (
+            db.query(func.coalesce(func.sum(UsageLog.count), 0))
+            .filter(UsageLog.user_id == u.id, UsageLog.feature == UTC_TODAY,
+                    UsageLog.usage_date == datetime.date.today().isoformat())
+            .scalar()
+            or 0
+        )
     return {
         "id": u.id,
         "email": u.email,
@@ -67,15 +105,22 @@ async def stats(user: User = Depends(get_admin_user), db: Session = Depends(get_
     day = now.replace(hour=0, minute=0, second=0, microsecond=0)
     week = day - datetime.timedelta(days=7)
 
-    total_users = db.query(func.count(User.id)).scalar() or 0
-    admins = db.query(func.count(User.id)).filter(User.is_admin.is_(True)).scalar() or 0
-    blocked = db.query(func.count(User.id)).filter(User.is_blocked.is_(True)).scalar() or 0
-    new_today = db.query(func.count(User.id)).filter(User.created_at >= day).scalar() or 0
-    new_week = db.query(func.count(User.id)).filter(User.created_at >= week).scalar() or 0
+    # Gom 5 query dem user vao 1 query (Neon: moi query la 1 round-trip mang)
+    urow = db.query(
+        func.count(User.id),
+        func.coalesce(func.sum(case((User.is_admin.is_(True), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((User.is_blocked.is_(True), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((User.created_at >= day, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((User.created_at >= week, 1), else_=0)), 0),
+    ).one()
+    total_users, admins, blocked, new_today, new_week = (int(x or 0) for x in urow)
 
     total_convs = db.query(func.count(Conversation.id)).scalar() or 0
-    total_msgs = db.query(func.count(Message.id)).scalar() or 0
-    msgs_today = db.query(func.count(Message.id)).filter(Message.created_at >= day).scalar() or 0
+    mrow = db.query(
+        func.count(Message.id),
+        func.coalesce(func.sum(case((Message.created_at >= day, 1), else_=0)), 0),
+    ).one()
+    total_msgs, msgs_today = (int(x or 0) for x in mrow)
     chats_today = (
         db.query(func.coalesce(func.sum(UsageLog.count), 0))
         .filter(UsageLog.feature == UTC_TODAY, UsageLog.usage_date == datetime.date.today().isoformat())
@@ -93,10 +138,12 @@ async def stats(user: User = Depends(get_admin_user), db: Session = Depends(get_
         .all()
     )
     top = []
-    for uid, c in rows:
-        u = db.query(User).filter(User.id == uid).first()
-        if u:
-            top.append({"email": u.email, "chats_today": int(c or 0)})
+    if rows:
+        uids = [uid for uid, _c in rows]
+        emails = dict(db.query(User.id, User.email).filter(User.id.in_(uids)).all())
+        for uid, c in rows:
+            if uid in emails:
+                top.append({"email": emails[uid], "chats_today": int(c or 0)})
 
     # tin nhắn mới nhất
     recent = (
@@ -161,9 +208,19 @@ async def list_users(
 
     total = query.count()
     users = query.order_by(User.id.desc()).limit(min(limit, 200)).offset(max(offset, 0)).all()
+    conv_counts, msg_counts, chat_counts = _bulk_counts(db, users)
+    rows = []
+    for u in users:
+        bulk = (
+            conv_counts.get(u.id, 0),
+            msg_counts.get(u.id, 0),
+            chat_counts.get(u.id, 0),
+            chat_counts.get(u.id, 0),
+        )
+        rows.append(_user_row(db, u, bulk))
     return {
         "total": total,
-        "users": [_user_row(db, u) for u in users],
+        "users": rows,
     }
 
 
@@ -403,3 +460,75 @@ async def delete_conversation(
     db.delete(c)
     db.commit()
     return {"ok": True}
+
+
+# =====================================================================
+# BAT / TAT MODEL
+# =====================================================================
+@router.get("/models")
+async def admin_models(user: User = Depends(get_admin_user), db: Session = Depends(get_db)):
+    """Danh sach TOAN BO model kem trang thai bat/tat (admin thay ca model dang tat)."""
+    flags = get_model_flags(db)
+    rows = []
+    for mid, entry in MODEL_CATALOG.items():
+        rows.append({
+            "id": mid,
+            "label": entry.get("label", mid),
+            "model": entry.get("model", ""),
+            "enabled": bool(flags.get(mid, True)),
+            "available": bool(entry.get("keys")),
+        })
+    return {
+        "models": rows,
+        "total": len(rows),
+        "enabled_count": sum(1 for r in rows if r["enabled"]),
+    }
+
+
+@router.patch("/models/{model_id}")
+async def admin_update_model(
+    model_id: str,
+    request: Request,
+    admin: User = Depends(get_admin_user),
+    db: Session = Depends(get_db),
+):
+    """Bat/tat 1 model. Body: {"enabled": true|false}"""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Body request khong hop le (can JSON)."}, status_code=400)
+
+    if model_id not in MODEL_CATALOG:
+        return JSONResponse({"error": "Khong tim thay model nay."}, status_code=404)
+
+    enabled = bool(body.get("enabled"))
+    set_model_flag(db, model_id, enabled)
+    return {"ok": True, "id": model_id, "enabled": enabled}
+
+
+@router.patch("/models")
+async def admin_update_models_bulk(
+    request: Request,
+    admin: User = Depends(get_admin_user),
+    db: Session = Depends(get_db),
+):
+    """Bat/tat nhieu model mot luot. Body: {"enabled": true|false, "ids": ["a","b"]} (thieu ids = tat ca)"""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Body request khong hop le (can JSON)."}, status_code=400)
+
+    enabled = bool(body.get("enabled"))
+    ids = body.get("ids") or list(MODEL_CATALOG.keys())
+    changed = []
+    for mid in ids:
+        if mid in MODEL_CATALOG:
+            set_model_flag(db, mid, enabled)
+            changed.append(mid)
+    flags = get_model_flags(db)
+    return {
+        "ok": True,
+        "changed": changed,
+        "enabled_count": sum(1 for m in MODEL_CATALOG if flags.get(m, True)),
+        "total": len(MODEL_CATALOG),
+    }
