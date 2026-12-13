@@ -58,6 +58,18 @@ from database import (
 # =====================================================================
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# Ten ngon ngu cho prompt (14 ngon ngu giao dien + them cho cac quoc gia
+# chon trong form dang ky). Khop voi LANG_NAMES_UI ben frontend.
+LANG_NAMES = {
+    "en": "English", "vi": "Vietnamese", "es": "Spanish", "fr": "French",
+    "de": "German", "pt": "Portuguese", "it": "Italian", "zh": "Chinese",
+    "ja": "Japanese", "ko": "Korean", 
+"id": "Indonesian", "th": "Thai",
+    "hi": "Hindi", "ar": "Arabic", "ru": "Russian", "uk": "Ukrainian",
+    "nl": "Dutch", "pl": "Polish", "ro": "Romanian", "bg": "Bulgarian",
+    "tr": "Turkish", "da": "Danish", "is": "Icelandic",
+}
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
 OPENROUTER_TTS_KEY = os.environ.get("OPENROUTER_TTS_KEY", "")
 
@@ -77,14 +89,16 @@ app.include_router(admin_router)
 
 # =====================================================================
 # LOI KHONG MONG DOI — tra JSON + header CORS cho MOI loi
-# =====================================================================
+# =============================
+========================================
 # Ly do: khi endpoint nem loi (vd Neon cat SSL connection giua chung), FastAPI
 # tra 500 KHONG co header CORS -> trinh duyet bao "Failed to fetch" nguoi dung
 # khong thay thong bao loi that. Bay gio moi loi deu co JSON + CORS.
 @app.exception_handler(Exception)
 async def handle_unexpected(request: Request, exc: Exception):
     origin = request.headers.get("origin")
-    headers = {"Cache-Control": "no-store"}
+    headers = {"Cache-Control": 
+"no-store"}
     if origin:
         headers["Access-Control-Allow-Origin"] = origin
         headers["Access-Control-Allow-Credentials"] = "true"
@@ -95,7 +109,16 @@ async def handle_unexpected(request: Request, exc: Exception):
         if db_error
         else "Lỗi máy chủ tạm thời, hãy thử lại sau vài giây."
     )
-    return JSONResponse({"error": detail, "retryable": True}, status_code=503, headers=headers)
+    return JSONResponse(
+        {
+            "error": detail,
+            "retryable": True,
+            # Giup canh loi ngay ma khong can mo Render Logs
+            "detail": f"{type(exc).__name__}: {str(exc)[:200]}",
+        },
+        status_code=503,
+        headers=headers,
+    )
 
 
 @app.middleware("http")
@@ -154,7 +177,8 @@ def on_startup():
 # =====================================================================
 # Gọi model chat theo model_id trong MODEL_CATALOG
 # =====================================================================
-def call_chat_model(model_id: str, messages: list, temperature: float = 0.7, max_tokens: int = 4096):
+def call_chat_model(model_id: str, 
+messages: list, temperature: float = 0.7, max_tokens: int = 4096):
     entry = MODEL_CATALOG.get(model_id)
     if not entry:
         raise ValueError(f"Model '{model_id}' không tồn tại.")
@@ -177,7 +201,8 @@ def call_chat_model(model_id: str, messages: list, temperature: float = 0.7, max
     # de API luon tra loi trong khoang 60s, khong treo request cua nguoi dung
     deadline = time.perf_counter() + 60
     for key in entry["keys"]:
-        remaining = deadline - time.perf_counter()
+        remaining = deadline - 
+time.perf_counter()
         if remaining <= 3:
             break
         try:
@@ -190,7 +215,8 @@ def call_chat_model(model_id: str, messages: list, temperature: float = 0.7, max
             resp.raise_for_status()
             data = resp.json()
             message = data["choices"][0]["message"]
-            content = message.get("content") or ""
+            content = 
+message.get("content") or ""
             # DeepSeek reasoning trả phần suy luận riêng — lấy content câu trả lời cuối
             if not content:
                 reasoning = message.get("reasoning") or message.get("reasoning_content")
@@ -199,7 +225,8 @@ def call_chat_model(model_id: str, messages: list, temperature: float = 0.7, max
             return content
         except requests.exceptions.HTTPError as e:
             last_error = e
-            if e.response is not None and e.response.status_code in (401, 429):
+            if e.response is not None and 
+e.response.status_code in (401, 429):
                 continue  # key này hết hạn mức hoặc sai -> thử key kế tiếp
             raise
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
@@ -209,7 +236,8 @@ def call_chat_model(model_id: str, messages: list, temperature: float = 0.7, max
     raise last_error
 
 
-def extract_openai_style_error(e: requests.exceptions.HTTPError) -> str:
+def extract_openai_style_error(e: requests.exceptions.HTTPError) -> 
+str:
     try:
         return e.response.json().get("error", {}).get("message", "")
     except Exception:
@@ -232,7 +260,8 @@ def save_turn(db: Session, user: User, conversation_id, tab: str, user_text: str
         db.commit()
         db.refresh(conv)
 
-    db.add(Message(conversation_id=conv.id, role="user", content=user_text))
+    db.add(Message(conversation_id=conv.id, role="user", 
+content=user_text))
     db.add(Message(conversation_id=conv.id, role="assistant", content=assistant_text))
     db.commit()
     return conv.id
@@ -253,7 +282,8 @@ async def register(request: Request, db: Session = Depends(get_db)):
     full_name = str(body.get("name", "") or "").strip()[:120]
     age = body.get("age", None)
     try:
-        age = int(age) if age not in (None, "", "null") else None
+        age = int(age) if age not in 
+(None, "", "null") else None
     except (TypeError, ValueError):
         age = None
     if age is not None and (age < 1 or age > 120):
@@ -326,7 +356,8 @@ async def google_login(request: Request, db: Session = Depends(get_db)):
 
     credential = body.get("credential", "")
     if not credential:
-        return JSONResponse({"error": "Thiếu 'credential' (Google ID token)."}, status_code=400)
+        return JSONResponse({"error": "Thiếu 'credential' (Google ID 
+token)."}, status_code=400)
 
     if not GOOGLE_CLIENT_ID:
         return JSONResponse({"error": "Server chưa cấu hình GOOGLE_CLIENT_ID."}, status_code=400)
@@ -391,7 +422,8 @@ async def list_models(db: Session = Depends(get_db)):
     ]
 
 
-# =====================================================================
+# ===========================================================
+==========
 # CONVERSATIONS (lịch sử trò chuyện)
 # =====================================================================
 @app.get("/api/conversations")
@@ -439,7 +471,8 @@ async def delete_conversation(
         .first()
     )
     if not conv:
-        return JSONResponse({"error": "Không tìm thấy cuộc trò chuyện."}, status_code=404)
+        return JSONResponse({"error": 
+"Không tìm thấy cuộc trò chuyện."}, status_code=404)
     db.delete(conv)
     db.commit()
     return {"ok": True}
@@ -450,7 +483,8 @@ async def delete_conversation(
 # =====================================================================
 @app.get("/api/settings")
 async def get_settings(user: User = Depends(get_current_user)):
-    return json.loads(user.settings_json or "{}")
+    return 
+json.loads(user.settings_json or "{}")
 
 
 @app.put("/api/settings")
@@ -476,7 +510,8 @@ async def update_settings(
     return current
 
 
-# =====================================================================
+# ===========================================================
+==========
 # CHAT (có chọn model)
 # =====================================================================
 @app.post("/api/chat")
@@ -499,14 +534,16 @@ async def chat(
         return JSONResponse({"error": "Thiếu 'message'."}, status_code=400)
 
     language = str(body.get("language", "") or "").strip()[:8]
-    if language and language != "auto":
+    if language and language != 
+"auto":
         lang_name = LANG_NAMES.get(language, language)
         history = [{"role": "system", "content": f"Always answer in {lang_name}. If the user writes in another language, still reply in {lang_name}."}] + list(history or [])
 
     if model_id not in MODEL_CATALOG:
         return JSONResponse({"error": f"Model '{model_id}' không hợp lệ."}, status_code=400)
 
-    if not get_model_flags(db).get(model_id, True):
+    if not get_model_flags(db).get(model_id, 
+True):
         return JSONResponse(
             {"error": "Model này đang tạm thời không khả dụng. Vui lòng chọn model khác."},
             status_code=400,
@@ -518,7 +555,8 @@ async def chat(
             status_code=403,
         )
 
-    usage_error, credit_log = consume_chat_credit(db, user)
+    usage_error, credit_log = 
+consume_chat_credit(db, user)
     if usage_error:
         status = 403 if (user is not None and getattr(user, "is_blocked", False)) else 429
         return JSONResponse({"error": usage_error, "credits": credit_status(db, user)}, status_code=status)
@@ -527,7 +565,8 @@ async def chat(
 
     try:
         reply = call_chat_model(model_id, messages)
-        request.state.provider_called = True   # da goi model -> khong thu lai chat
+        request.state.provider_called = 
+True   # da goi model -> khong thu lai chat
         result = {"reply": reply}
         if user:
             try:
@@ -566,7 +605,8 @@ async def tts(request: Request):
     if not OPENROUTER_TTS_KEY:
         return JSONResponse({"error": "Server chưa cấu hình OPENROUTER_TTS_KEY."}, status_code=400)
 
-    # Giới hạn độ dài để tránh request quá nặng
+    # Giới hạn độ dài để tránh 
+request quá nặng
     text = text[:4000]
 
     try:
@@ -633,7 +673,8 @@ async def health():
         "db": dialect,
         "persistent": persistent,
         "users": snap.get("users", 0),
-        "messages": snap.get("messages", 0),
+        "messages": 
+snap.get("messages", 0),
         "db_ms": snap.get("ms", 0),
         "pool": snap.get("pool", {}),
         "uptime_seconds": int(time.time() - _STARTED_AT),
@@ -656,7 +697,8 @@ async def warmup():
 
 # =====================================================================
 # Health check
-# =====================================================================
+# ===========================================================
+==========
 @app.get("/")
 async def root():
     return {"status": "ok", "service": "INTELIGENT Backend is ok now"}
@@ -689,7 +731,8 @@ def _word_overlap(answer, expected, min_ratio=0.6):
 
 
 def _forgot_questions(db, user):
-    """Sinh 3-4 cau hoi xac minh tu thong tin + lich su chat cua user."""
+    """Sinh 3-4 cau hoi xac minh tu 
+thong tin + lich su chat cua user."""
     questions = []
 
     if user.full_name:
@@ -716,7 +759,8 @@ def _forgot_questions(db, user):
     # Tin nhan dau tien ban da gui
     first_msg = (
         db.query(Message)
-        .join(Conversation, Message.conversation_id == Conversation.id)
+        .join(Conversation, Message.conversation_id == 
+Conversation.id)
         .filter(Conversation.user_id == user.id, Message.role == "user")
         .order_by(Message.id.asc())
         .first()
@@ -799,7 +843,8 @@ async def forgot_reset(request: Request, db: Session = Depends(get_db)):
         return JSONResponse({"error": "Không tìm thấy tài khoản với email này."}, status_code=404)
 
     import time as _time
-    tries, until = _FORGOT_TRIES.get(email, (0, 0))
+    tries, until = 
+_FORGOT_TRIES.get(email, (0, 0))
     if tries >= 6 and _time.time() < until:
         return JSONResponse({"error": "Bạn đã thử quá nhiều lần. Vui lòng thử lại sau 15 phút."}, status_code=429)
 
