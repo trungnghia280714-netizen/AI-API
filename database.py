@@ -69,6 +69,11 @@ class User(Base):
     custom_limit = Column(Integer, nullable=True)  # admin đặt hạn mức riêng (số lượt), None = theo gói
     note = Column(Text, default="")               # ghi chú nội bộ về user
 
+    # ===== Fishing Lucky =====
+    fish_bonus = Column(Float, default=0)          # credit thắng được từ câu cá (cộng vào hạn mức mỗi ngày)
+    fish_free_casts = Column(Integer, default=0)   # số lượt câu miễn phí (nhận từ cá xanh dương)
+    last_fish_date = Column(String, default="")    # "YYYY-MM-DD" ngày câu gần nhất (giờ server)
+
     # ===== Hồ sơ người dùng (đăng ký) =====
     full_name = Column(Text, default="")         # họ và tên
     age = Column(Integer, nullable=True)         # tuổi
@@ -146,6 +151,9 @@ def init_db():
         "age INTEGER",
         "country VARCHAR DEFAULT ''",
         "language VARCHAR DEFAULT 'vi'",
+        "fish_bonus FLOAT DEFAULT 0",
+        "fish_free_casts INTEGER DEFAULT 0",
+        "last_fish_date VARCHAR DEFAULT ''",
     ]
     # Postgres: ADD COLUMN IF NOT EXISTS. SQLite: bo qua loi "IF NOT EXISTS" roi dung
     # ADD COLUMN thuong (loi "cot da ton tai" thi bo qua).
