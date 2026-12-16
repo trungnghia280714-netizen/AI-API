@@ -21,6 +21,7 @@ from auth import (
     verify_password,
 )
 from admin_api import router as admin_router
+from fishing import router as fishing_router
 from credits import (
     CREDIT_FEATURE,
     PLAN_CREDITS,
@@ -36,6 +37,8 @@ from catalog import (
     DEFAULT_MODEL_ID,
     MODEL_CATALOG,
     get_model_flags,
+    min_plan_for_model,
+    model_allowed_for_plan,
 )
 from database import (
     Conversation,
@@ -76,6 +79,7 @@ app.add_middleware(
 
 
 app.include_router(admin_router)
+app.include_router(fishing_router)
 
 
 @app.on_event("startup")
@@ -303,11 +307,19 @@ async def get_credits(user: User = Depends(get_current_user), db: Session = Depe
 # MODELS (danh sách model cho ô chọn trên giao diện)
 # =====================================================================
 @app.get("/api/models")
-async def list_models(db: Session = Depends(get_db)):
-    """Chi tra ve model dang duoc admin BAT (model bi tat khong hien cho nguoi dung)."""
+async def list_models(user=Depends(get_optional_user), db: Session = Depends(get_db)):
+    """Chi tra ve model dang duoc admin BAT. Moi model kem co `allowed` (goi hien tai co dung duoc khong)
+    va `required_plan` (goi toi thieu) de giao dien hien o khoa."""
     flags = get_model_flags(db)
+    plan = get_user_plan(user) if user is not None else "free"
     return [
-        {"id": model_id, "label": entry["label"], "available": bool(entry["keys"])}
+        {
+            "id": model_id,
+            "label": entry["label"],
+            "available": bool(entry["keys"]),
+            "allowed": model_allowed_for_plan(model_id, plan),
+            "required_plan": min_plan_for_model(model_id),
+        }
         for model_id, entry in MODEL_CATALOG.items()
         if flags.get(model_id, True)
     ]
@@ -437,6 +449,14 @@ async def chat(
     if user is not None and getattr(user, "is_blocked", False):
         return JSONResponse(
             {"error": "Tài khoản của bạn đang bị khoá. Liên hệ quản trị viên nếu cần hỗ trợ."},
+            status_code=403,
+        )
+
+    plan = get_user_plan(user) if user is not None else "free"
+    if not model_allowed_for_plan(model_id, plan):
+        return JSONResponse(
+            {"error": "Model này cần gói cao hơn. Hãy nâng gói trong Cài đặt để dùng.",
+             "required_plan": min_plan_for_model(model_id)},
             status_code=403,
         )
 
