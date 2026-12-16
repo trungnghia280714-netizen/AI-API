@@ -20,6 +20,7 @@ PLAN_CREDITS = {
     "inteligent_super_cold": {"total": 1000, "cost": 10},
 }
 CREDIT_FEATURE = "chat"
+FISH_SPEND_FEATURE = "fish_spend"   # credit đã tiêu cho mồi câu trong ngày (count = số credit)
 
 PLAN_LABELS = {
     "free": "Free",
@@ -70,6 +71,16 @@ def _today_log(db: Session, user):
     )
 
 
+def fish_spent_today(db: Session, user) -> int:
+    log = (
+        db.query(UsageLog)
+        .filter(UsageLog.user_id == user.id, UsageLog.feature == FISH_SPEND_FEATURE,
+                UsageLog.usage_date == date.today().isoformat())
+        .first()
+    )
+    return int(log.count) if log else 0
+
+
 def credit_status(db: Session, user, used_chats=None) -> dict:
     """Trạng thái credit hôm nay của user.
 
@@ -92,14 +103,21 @@ def credit_status(db: Session, user, used_chats=None) -> dict:
         total = base_total + extra
         limited_by = "plan"
 
+    # Credit thắng từ câu cá (cộng thêm cho mọi gói, giữ qua các ngày)
+    fish_bonus = float(getattr(user, "fish_bonus", 0) or 0)
+    total += fish_bonus
+
     cost = cfg["cost"]
-    remaining = max(total - used_chats * cost, 0)
+    spent = fish_spent_today(db, user)
+    remaining = max(total - used_chats * cost - spent, 0)
     return {
         "plan": plan,
         "plan_label": PLAN_LABELS.get(plan, plan),
         "total": total,
         "base_total": base_total,
         "extra_credits": extra,
+        "fish_bonus": fish_bonus,
+        "fish_spent_today": spent,
         "custom_limit": custom,
         "limited_by": limited_by,
         "cost": cost,
