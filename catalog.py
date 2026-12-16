@@ -79,6 +79,39 @@ MODEL_CATALOG = {
 
 DEFAULT_MODEL_ID = "Deepseek-v4-1-flash"
 
+# =====================================================================
+# MODEL THEO GÓI
+#   free            : ChatGPT (GPT) + DeepSeek + GLM
+#   inteligent_cold : gói Free + 2 model thêm
+#   super_cold      : TẤT CẢ model
+# Muốn đổi 2 model của gói Cold thì sửa COLD_EXTRA_MODELS.
+# =====================================================================
+FREE_MODELS = [
+    "gpt-6-luna",
+    "Deepseek-v4-1-flash", "deepseek-v4-flash", "Deepseek-v4-pro",
+    "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx",
+]
+COLD_EXTRA_MODELS = ["claude-sonnet-4.6", "gemini-3.1-pro"]
+
+PLAN_MODELS = {
+    "free": set(FREE_MODELS),
+    "inteligent_cold": set(FREE_MODELS) | set(COLD_EXTRA_MODELS),
+    "inteligent_super_cold": None,   # None = tất cả model
+}
+_PLAN_ORDER = ["free", "inteligent_cold", "inteligent_super_cold"]
+
+
+def model_allowed_for_plan(model_id: str, plan: str) -> bool:
+    allowed = PLAN_MODELS.get(plan, PLAN_MODELS["free"])
+    return allowed is None or model_id in allowed
+
+
+def min_plan_for_model(model_id: str) -> str:
+    for p in _PLAN_ORDER:
+        if model_allowed_for_plan(model_id, p):
+            return p
+    return "inteligent_super_cold"
+
 _flags_cache = {"ts": 0.0, "data": {}}
 FLAGS_TTL = 15.0
 
