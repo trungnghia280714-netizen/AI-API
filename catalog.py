@@ -42,7 +42,7 @@ MODEL_CATALOG = {
 
     # ---- Qwen ----
     "qwen-3.8-max":        _m("free/qwen-3.8-max", "Qwen 3.8 MAX"),
-    "Qwen4-35B-A3B":        _m("free/qwen4-35B-A3B", "Qwen4-35B-A3B")
+    "qwen4-35B-A3B":        _m("free/qwen4-35B-A3B", "Qwen4-35B-A3B")
     
     # ---- minimax ----
     "minimax-m3":          _m("free/minimax-m3", "minimax-M3"),
