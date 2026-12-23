@@ -38,6 +38,7 @@ MODEL_CATALOG = {
     # ---- DeepSeek ----
     "Deepseek-v4-1-flash": _m("free/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
     "deepseek-v4-flash":   _m("free/deepseek-v4-flash-0731", "DeepSeek V4 Flash"),
+    "Deepseek-v4-1-flash-1214": _m("free/depseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214")
     "Deepseek-v4-pro":     _m("free/deepseek-v4-pro-0813", "DeepSeek V4 Pro"),
 
     # ---- Qwen ----
