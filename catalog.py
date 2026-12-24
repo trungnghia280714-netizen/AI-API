@@ -1,7 +1,9 @@
 """Danh muc model chat + co bat/tat do admin quan ly.
 
 Tach rieng khoi main.py de admin_api.py dung chung (khong import vong).
-Provider: apinex.bond - model mien phi deu co tien to "free/".
+Provider:
+- apinex.bond  : model mien phi co tien to "free/".
+- UnoRouter    : model mien phi co hau to ":free".
 
 Toi uu Neon: co bat/tat duoc cache trong RAM (15s) de /api/models va
 /api/chat khong phai hoi DB moi lan goi.
@@ -21,6 +23,9 @@ def _parse_keys(env_name: str) -> list:
 APINEX_API_KEYS = _parse_keys("APINEX_API_KEY")
 APINEX_BASE_URL = os.environ.get("APINEX_BASE_URL", "https://apinex.bond/v1")
 
+UNOROUTER_API_KEYS = _parse_keys("UNOROUTER_API_KEY")
+UNOROUTER_BASE_URL = os.environ.get("UNOROUTER_BASE_URL", "https://api.unorouter.ai/v1")
+
 
 def _m(model: str, label: str):
     return {
@@ -31,8 +36,17 @@ def _m(model: str, label: str):
     }
 
 
+def _uno(model: str, label: str):
+    return {
+        "label": label,
+        "url": f"{UNOROUTER_BASE_URL}/chat/completions",
+        "keys": UNOROUTER_API_KEYS,
+        "model": model,
+    }
+
+
 # =====================================================================
-# DANH SACH MODEL (23 model)
+# DANH SACH MODEL
 # =====================================================================
 MODEL_CATALOG = {
     # ---- DeepSeek ----
@@ -58,6 +72,7 @@ MODEL_CATALOG = {
     # ---- Claude ----
     "claude-sonnet-4.6":   _m("free/claude-sonnet-4.6", "Claude 4.6 Sonnet"),
     "claude-opus-4.6":     _m("free/claude-opus-4.6", "Claude 4.6 Opus"),
+    "claude-haiku-5-5":    _uno("claude-haiku-5-5:free", "Claude Haiku 5.5"),
 
     # ---- Kimi ----
     "Kimi-k3":             _m("free/kimi-k3", "Kimi K3"),
