@@ -1,10 +1,14 @@
+import hmac
 import json
 import os
 import re
+import secrets
+import threading
+import time
 from datetime import date
 
 import requests
-from fastapi import Depends, FastAPI, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response as FastAPIResponse
 from google.auth.transport import requests as google_requests
@@ -22,6 +26,7 @@ from auth import (
 )
 from admin_api import router as admin_router
 from fishing import router as fishing_router
+from mailer import mail_configured, send_mail
 from credits import (
     CREDIT_FEATURE,
     PLAN_CREDITS,
@@ -598,206 +603,101 @@ async def root():
 
 
 # =====================================================================
-# QUÊN MẬT KHẨU — xác minh bằng tên + câu hỏi liên quan tới lịch sử chat
+# QUÊN MẬT KHẨU — gửi mã 6 số qua Gmail
+# Mã được giữ trong RAM (mất khi server khởi động lại, chỉ đúng khi chạy 1 worker)
 # =====================================================================
-import unicodedata
+CODE_TTL = 600          # mã sống 10 phút
+CODE_MAX_TRIES = 5      # nhập sai tối đa 5 lần / mã
+SEND_COOLDOWN = 60      # 60s mới được gửi lại
+SENDS_PER_HOUR = 5      # mỗi email tối đa 5 mã / giờ
+SENDS_PER_DAY = 200     # chặn spam làm cạn hạn mức Gmail
 
-_FORGOT_TRIES = {}   # email -> (so lan sai, thoi diem het han)
-
-
-def _norm(s):
-    """Chuan hoa chuoi de so sanh: bo dau, bo ky tu thua, viet thuong."""
-    s = unicodedata.normalize("NFKD", str(s or ""))
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    s = re.sub(r"[^a-z0-9 ]+", " ", s.lower())
-    return " ".join(s.split())
-
-
-def _word_overlap(answer, expected, min_ratio=0.6):
-    """Kiem tra tra loi co chua it nhat min_ratio tu khoa cua hieu chuong."""
-    a = set(_norm(answer).split())
-    e = [w for w in _norm(expected).split() if len(w) > 2]
-    if not e:
-        return False
-    hit = sum(1 for w in e if w in a)
-    return hit >= max(1, int(len(e) * min_ratio))
+_codes = {}      # email -> {"code", "expires", "tries"}
+_sends = {}      # email -> [thời điểm gửi]
+_all_sends = []  # thời điểm gửi của toàn server
+_lock = threading.Lock()
 
 
-def _forgot_questions(db, user):
-    """Sinh 3-4 cau hoi xac minh tu thong tin + lich su chat cua user."""
-    questions = []
-
-    if user.full_name:
-        questions.append({
-            "id": "name",
-            "q": "What is the full name you registered with?",
-            "q_vi": "Họ tên bạn đã đăng ký là gì?",
-        })
-
-    # Tieu de cuoc tro chuyen moi nhat
-    conv = (
-        db.query(Conversation)
-        .filter(Conversation.user_id == user.id)
-        .order_by(Conversation.updated_at.desc())
-        .first()
-    )
-    if conv and conv.title:
-        questions.append({
-            "id": "last_title",
-            "q": "What is the title of your most recent conversation?",
-            "q_vi": "Tiêu đề cuộc trò chuyện gần nhất của bạn là gì?",
-        })
-
-    # Tin nhan dau tien ban da gui
-    first_msg = (
-        db.query(Message)
-        .join(Conversation, Message.conversation_id == Conversation.id)
-        .filter(Conversation.user_id == user.id, Message.role == "user")
-        .order_by(Message.id.asc())
-        .first()
-    )
-    if first_msg and first_msg.content:
-        questions.append({
-            "id": "first_msg",
-            "q": "What was the first thing you asked INTELIGENT?",
-            "q_vi": "Câu đầu tiên bạn hỏi INTELIGENT là gì?",
-        })
-
-    if user.age:
-        questions.append({
-            "id": "age",
-            "q": "How old are you?",
-            "q_vi": "Bạn bao nhiêu tuổi?",
-        })
-
-    if user.country:
-        questions.append({
-            "id": "country",
-            "q": "Which country did you select when signing up?",
-            "q_vi": "Bạn đã chọn quốc gia nào khi đăng ký?",
-        })
-
-    if len(questions) < 2:
-        questions.append({
-            "id": "email",
-            "q": "What is the email address you signed up with?",
-            "q_vi": "Email bạn đã đăng ký là gì?",
-        })
-
-    return questions[:4]
+def _deliver_code(email: str, code: str):
+    try:
+        send_mail(
+            email,
+            "Mã xác minh INTELIGENT",
+            f"Mã đặt lại mật khẩu của bạn là: {code}\n\n"
+            f"Mã có hiệu lực trong {CODE_TTL // 60} phút.\n"
+            "Nếu bạn không yêu cầu, hãy bỏ qua email này.",
+        )
+    except Exception as e:
+        print(f"[mail] gui ma that bai: {e}")
 
 
 @app.post("/api/auth/forgot/start")
-async def forgot_start(request: Request, db: Session = Depends(get_db)):
-    """Bắt đầu quên mật khẩu: trả về các câu hỏi xác minh (không trả đáp án)."""
+async def forgot_start(request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Gửi mã xác minh. Luôn trả cùng một kết quả để không lộ email nào đã đăng ký."""
     try:
         body = await request.json()
+        email = str(body.get("email", "") or "").strip().lower()
     except Exception:
         return JSONResponse({"error": "Body request không hợp lệ."}, status_code=400)
 
-    email = str(body.get("email", "") or "").strip().lower()
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
-        return JSONResponse({"error": "Không tìm thấy tài khoản với email này."}, status_code=404)
+    if not EMAIL_RE.match(email):
+        return JSONResponse({"error": "Email không hợp lệ."}, status_code=400)
+    if not mail_configured():
+        return JSONResponse({"error": "Server chưa cấu hình gửi email."}, status_code=503)
 
-    tries, until = _FORGOT_TRIES.get(email, (0, 0))
-    import time as _time
-    if tries >= 6 and _time.time() < until:
-        return JSONResponse({"error": "Bạn đã thử quá nhiều lần. Vui lòng thử lại sau 15 phút."}, status_code=429)
+    exists = db.query(User.id).filter(User.email == email).first() is not None
+    now = time.time()
+    with _lock:
+        _all_sends[:] = [t for t in _all_sends if now - t < 86400]
+        recent = [t for t in _sends.get(email, []) if now - t < 3600]
+        limited = (
+            (recent and now - recent[-1] < SEND_COOLDOWN)
+            or len(recent) >= SENDS_PER_HOUR
+            or len(_all_sends) >= SENDS_PER_DAY
+        )
+        if exists and not limited:
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            _codes[email] = {"code": code, "expires": now + CODE_TTL, "tries": 0}
+            _sends[email] = recent + [now]
+            _all_sends.append(now)
+            background.add_task(_deliver_code, email, code)
 
-    questions = _forgot_questions(db, user)
-    return {
-        "ok": True,
-        "email": user.email,
-        "questions": questions,
-        "has_password": bool(user.password_hash),
-    }
+    return {"ok": True, "message": "Nếu email đã đăng ký, mã xác minh sẽ được gửi trong ít phút."}
 
 
 @app.post("/api/auth/forgot/reset")
 async def forgot_reset(request: Request, db: Session = Depends(get_db)):
-    """Kiểm tra đáp án + đặt mật khẩu mới."""
+    """Kiểm tra mã + đặt mật khẩu mới."""
     try:
         body = await request.json()
+        email = str(body.get("email", "") or "").strip().lower()
+        code = str(body.get("code", "") or "").strip()
+        new_password = str(body.get("new_password", "") or "")
     except Exception:
         return JSONResponse({"error": "Body request không hợp lệ."}, status_code=400)
-
-    email = str(body.get("email", "") or "").strip().lower()
-    new_password = str(body.get("new_password", "") or "")
-    answers = body.get("answers") or {}
 
     if len(new_password) < 6:
         return JSONResponse({"error": "Mật khẩu mới phải có ít nhất 6 ký tự."}, status_code=400)
 
+    bad = JSONResponse({"error": "Mã không đúng hoặc đã hết hạn."}, status_code=400)
+    with _lock:
+        item = _codes.get(email)
+        if not item or time.time() > item["expires"] or item["tries"] >= CODE_MAX_TRIES:
+            return bad
+        if not hmac.compare_digest(item["code"].encode(), code.encode()):
+            item["tries"] += 1
+            return bad
+        _codes.pop(email)  # mã chỉ dùng được 1 lần
+
     user = db.query(User).filter(User.email == email).first()
     if not user:
-        return JSONResponse({"error": "Không tìm thấy tài khoản với email này."}, status_code=404)
-
-    import time as _time
-    tries, until = _FORGOT_TRIES.get(email, (0, 0))
-    if tries >= 6 and _time.time() < until:
-        return JSONResponse({"error": "Bạn đã thử quá nhiều lần. Vui lòng thử lại sau 15 phút."}, status_code=429)
-
-    questions = _forgot_questions(db, user)
-    expected = {}
-    for q in questions:
-        if q["id"] == "name":
-            expected["name"] = user.full_name
-        elif q["id"] == "last_title":
-            conv = (
-                db.query(Conversation)
-                .filter(Conversation.user_id == user.id)
-                .order_by(Conversation.updated_at.desc())
-                .first()
-            )
-            expected["last_title"] = conv.title if conv else ""
-        elif q["id"] == "first_msg":
-            m = (
-                db.query(Message)
-                .join(Conversation, Message.conversation_id == Conversation.id)
-                .filter(Conversation.user_id == user.id, Message.role == "user")
-                .order_by(Message.id.asc())
-                .first()
-            )
-            expected["first_msg"] = (m.content or "")[:120] if m else ""
-        elif q["id"] == "age":
-            expected["age"] = str(user.age or "")
-        elif q["id"] == "country":
-            expected["country"] = user.country or ""
-        elif q["id"] == "email":
-            expected["email"] = user.email or ""
-
-    ok = True
-    for qid, exp in expected.items():
-        if not exp:
-            continue
-        ans = str(answers.get(qid, "") or "").strip()
-        if qid == "age":
-            good = _norm(ans) == _norm(exp)
-        elif qid in ("name", "email"):
-            good = _norm(ans) == _norm(exp) or _norm(exp) in _norm(ans)
-        else:
-            good = _word_overlap(ans, exp, 0.6)
-        if not good:
-            ok = False
-            break
-
-    if not ok:
-        tries = tries + 1
-        _FORGOT_TRIES[email] = (tries, _time.time() + 900)
-        return JSONResponse(
-            {"error": "Câu trả lời chưa đúng. Kiểm tra lại và thử lại."},
-            status_code=400,
-        )
-
+        return bad
     user.password_hash = hash_password(new_password)
     db.commit()
-    _FORGOT_TRIES.pop(email, None)
 
-    token = create_access_token(user.id)
     return {
         "ok": True,
-        "token": token,
+        "token": create_access_token(user.id),
         "email": user.email,
         "name": getattr(user, "full_name", "") or "",
         "language": getattr(user, "language", None) or "vi",
