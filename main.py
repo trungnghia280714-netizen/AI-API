@@ -25,12 +25,12 @@ from auth import (
     verify_password,
 )
 from admin_api import router as admin_router
-from fishing import router as fishing_router
 from mailer import mail_configured, send_mail
 from credits import (
     CREDIT_FEATURE,
     PLAN_CREDITS,
     consume_chat_credit,
+    reset_free_once,
     credit_status,
     get_user_plan,
     refund_chat_credit,
@@ -48,6 +48,7 @@ from catalog import (
 from database import (
     Conversation,
     Message,
+    SessionLocal,
     UsageLog,
     User,
     db_snapshot,
@@ -84,12 +85,16 @@ app.add_middleware(
 
 
 app.include_router(admin_router)
-app.include_router(fishing_router)
 
 
 @app.on_event("startup")
 def on_startup():
     init_db()
+    db = SessionLocal()
+    try:
+        reset_free_once(db, "__reset_free_2026_12_26")
+    finally:
+        db.close()
 
 
 # =====================================================================
@@ -432,6 +437,7 @@ async def chat(
     message = body.get("message", "").strip()
     history = body.get("history", [])
     conversation_id = body.get("conversation_id")
+    incognito = body.get("incognito") is True   # ẩn danh: không lưu hội thoại
     model_id = body.get("model_id", DEFAULT_MODEL_ID)
 
     if not message:
@@ -476,7 +482,8 @@ async def chat(
         reply = call_chat_model(model_id, messages)
         result = {"reply": reply}
         if user:
-            result["conversation_id"] = save_turn(db, user, conversation_id, "chat", message, reply)
+            if not incognito:
+                result["conversation_id"] = save_turn(db, user, conversation_id, "chat", message, reply)
             result["credits"] = credit_status(db, user)
         return result
     except ValueError as e:

@@ -3,7 +3,6 @@
 Tach rieng khoi main.py de admin_api.py dung chung (khong import vong).
 Provider:
 - apinex.bond  : model mien phi co tien to "free/".
-- UnoRouter    : model mien phi co hau to ":free".
 
 Toi uu Neon: co bat/tat duoc cache trong RAM (15s) de /api/models va
 /api/chat khong phai hoi DB moi lan goi.
@@ -23,24 +22,11 @@ def _parse_keys(env_name: str) -> list:
 APINEX_API_KEYS = _parse_keys("APINEX_API_KEY")
 APINEX_BASE_URL = os.environ.get("APINEX_BASE_URL", "https://apinex.bond/v1")
 
-UNOROUTER_API_KEYS = _parse_keys("UNOROUTER_API_KEY")
-UNOROUTER_BASE_URL = os.environ.get("UNOROUTER_BASE_URL", "https://api.unorouter.ai/v1")
-
-
 def _m(model: str, label: str):
     return {
         "label": label,
         "url": f"{APINEX_BASE_URL}/chat/completions",
         "keys": APINEX_API_KEYS,
-        "model": model,
-    }
-
-
-def _uno(model: str, label: str):
-    return {
-        "label": label,
-        "url": f"{UNOROUTER_BASE_URL}/chat/completions",
-        "keys": UNOROUTER_API_KEYS,
         "model": model,
     }
 
@@ -55,65 +41,23 @@ MODEL_CATALOG = {
     "Deepseek-v4-1-flash-1214": _m("free/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214"),
     "Deepseek-v4-pro":     _m("free/deepseek-v4-pro-0813", "DeepSeek V4 Pro"),
 
-    # ---- Qwen ----
-    "qwen-3.8-max":         _m("free/qwen-3.8-max", "Qwen 3.8 MAX"),
-    "qwen4-35B-A3B":        _m("free/qwen4-35B-A3B", "Qwen4-35B-A3B"),
-
-    
-    # ---- minimax ----
-    "minimax-m3":          _m("free/minimax-m3", "minimax-M3"),
-    "Minimax-m3.1-flash":  _m("free/minimax-m3.1-flash", "minimax-M3.1 Flash"),
-
-    # ---- Gemini ----
-    "Gemini-3-8-flash":    _m("free/gemini-3.8-flash", "Gemini 3.8 Flash"),
-    "gemini-3.1-pro":      _m("free/gemini-3.1-pro", "Gemini 3.1 Pro"),
-    "Gemini 4 hydrogen":   _m("free/gemini-4-hydrogen", "Gemini 4 Hydrogen"),
-
-    # ---- Claude ----
-    "claude-sonnet-4.6":   _m("free/claude-sonnet-4.6", "Claude 4.6 Sonnet"),
-    "claude-opus-4.6":     _m("free/claude-opus-4.6", "Claude 4.6 Opus"),
-    "claude-haiku-5-5":    _uno("claude-haiku-5-5:free", "Claude Haiku 5.5"),
+    # ---- GPT ----
+    "gpt-6-luna":          _m("free/gpt-6-luna", "GPT 6 Luna"),
 
     # ---- Kimi ----
     "Kimi-k3":             _m("free/kimi-k3", "Kimi K3"),
     "kimi-k2.8":           _m("free/kimi-k2.8", "Kimi K2.8"),
-
-    # ---- GLM ----
-    "glm-5.3":             _m("free/glm-5.3", "GLM 5.3"),
-    "glm-5.3-flash":       _m("free/glm-5.3-flash", "GLM 5.3 Flash"),
-    "glm-5.3-flashx":      _m("free/glm-5.3-flashx", "GLM 5.3 FlashX"),
-
-    # ---- Mimo ----
-    "Mimo v2.6":           _m("free/mimo-v2.6-flash", "Mimo V2.6 Flash"),
-    "mimo-v2.6-pro":       _m("free/mimo-v2.6-pro", "Mimo V2.6 Pro"),
-
-    # ---- Khac ----
-    "Hy4":                 _m("free/hy4", "HY 4"),
-    "hy4-flash":           _m("free/hy4-flash", "HY4 Flash"),
-    "gpt-6-luna":          _m("free/gpt-6-luna", "GPT 6 Luna"),
-    "Muse-spark-1.3":      _m("free/muse-spark-1.3", "Muse Spark 1.3"),
-    "drex-v2.0":           _m("free/drex-v2.0", "Drex 2.0"),
 }
 
 DEFAULT_MODEL_ID = "Deepseek-v4-1-flash"
 
 # =====================================================================
-# MODEL THEO GÓI
-#   free            : ChatGPT (GPT) + DeepSeek + GLM
-#   inteligent_cold : gói Free + 2 model thêm
-#   super_cold      : TẤT CẢ model
-# Muốn đổi 2 model của gói Cold thì sửa COLD_EXTRA_MODELS.
+# MODEL THEO GÓI: hiện mọi gói đều dùng được tất cả model ở trên
+# (các gói chỉ khác nhau về credit)
 # =====================================================================
-FREE_MODELS = [
-    "gpt-6-luna",
-    "Deepseek-v4-1-flash", "deepseek-v4-flash", "Deepseek-v4-pro",
-    "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx",
-]
-COLD_EXTRA_MODELS = ["claude-sonnet-4.6", "gemini-3.1-pro"]
-
 PLAN_MODELS = {
-    "free": set(FREE_MODELS),
-    "inteligent_cold": set(FREE_MODELS) | set(COLD_EXTRA_MODELS),
+    "free": None,
+    "inteligent_cold": None,
     "inteligent_super_cold": None,   # None = tất cả model
 }
 _PLAN_ORDER = ["free", "inteligent_cold", "inteligent_super_cold"]
